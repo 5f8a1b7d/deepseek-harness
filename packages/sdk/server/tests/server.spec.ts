@@ -118,6 +118,50 @@ async function settleSubagent(
 }
 
 describe('HarnessSdkJsonRpcServer', () => {
+  it('resumes a materialized SDK session in a replacement runtime', { timeout: 15_000 }, async () => {
+    const storageDir = await mkdtemp(join(tmpdir(), 'dsh-jsonrpc-resume-'))
+    const llmServer = await mockCompletionServer()
+    vi.stubEnv('DEEPSEEK_API_KEY', 'test-key')
+    vi.stubEnv('DEEPSEEK_BASE_URL', llmServer.url)
+    const firstCtx = await makeHarness(storageDir)
+    let secondCtx: Context | undefined
+    try {
+      const firstServer = new HarnessSdkJsonRpcServer(firstCtx, new FakeTransport())
+      await firstServer.initialize({ cwd: storageDir, provider: 'deepseek-official', model: 'resume-model' })
+      await firstServer.prompt({
+        sessionId: 'persistent-sdk-session',
+        contentBlocks: [{ type: 'text', text: 'before restart' }],
+      })
+      const firstAgent = firstCtx.agents.get(SessionId('persistent-sdk-session'))
+      if (firstAgent === undefined) throw new Error('first SDK agent was not created')
+      await firstAgent.whenIdle()
+      await firstCtx.sessions.flush(firstAgent.session)
+      await firstServer.shutdown()
+      await firstCtx.fiber.dispose()
+
+      secondCtx = await makeHarness(storageDir)
+      const secondServer = new HarnessSdkJsonRpcServer(secondCtx, new FakeTransport())
+      await secondServer.initialize({ cwd: storageDir, provider: 'deepseek-official', model: 'resume-model' })
+      await secondServer.prompt({
+        sessionId: 'persistent-sdk-session',
+        contentBlocks: [{ type: 'text', text: 'after restart' }],
+      })
+      const resumed = secondCtx.agents.get(SessionId('persistent-sdk-session'))
+      if (resumed === undefined) throw new Error('persisted SDK agent was not resumed')
+      await resumed.whenIdle()
+
+      expect(llmServer.requests).toHaveLength(2)
+      expect(JSON.stringify(llmServer.requests[1])).toContain('before restart')
+      expect(JSON.stringify(llmServer.requests[1])).toContain('after restart')
+      expect(resumed.session.events.filter(event => event.type === 'turn/start')).toHaveLength(2)
+      await secondServer.shutdown()
+    } finally {
+      await secondCtx?.fiber.dispose()
+      await firstCtx.fiber.dispose()
+      await rm(storageDir, { recursive: true, force: true })
+    }
+  })
+
   it('round-trips approval requests only for its owned agent tree and fails closed on abort', { timeout: 15_000 }, async () => {
     const storageDir = await mkdtemp(join(tmpdir(), 'dsh-jsonrpc-approval-'))
     const llmServer = await mockCompletionServer()
@@ -1049,7 +1093,9 @@ describe('HarnessSdkJsonRpcServer', () => {
     const ctx = {
       on: vi.fn(() => () => undefined),
       agents: { create, get: () => undefined },
-      get: () => ({ listProviders: () => [{ id: 'mock', name: 'Mock' }] }),
+      get: (name: string) => name === 'llm'
+        ? { listProviders: () => [{ id: 'mock', name: 'Mock' }] }
+        : undefined,
     } as unknown as Context
     const server = new HarnessSdkJsonRpcServer(ctx, new FakeTransport()) as unknown as {
       initialize(params: { cwd: string; provider: string; model: string; maxTokens?: number }): Promise<unknown>

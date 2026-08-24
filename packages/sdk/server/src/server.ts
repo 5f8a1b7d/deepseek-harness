@@ -11,6 +11,7 @@ import type { Agent, AgentHandle } from '@deepseek-ai/dsh-agent'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { carrierKeyOf, type Scoped } from '@deepseek-ai/dsh-scope'
 import { SessionId } from '@deepseek-ai/dsh-session'
+import type {} from '@deepseek-ai/dsh-session-persistence'
 import type SubagentRuntime from '@deepseek-ai/dsh-subagent'
 import type { SubagentRunEndInfo } from '@deepseek-ai/dsh-subagent'
 import * as LlmDeepSeek from '@deepseek-ai/dsh-llm-deepseek'
@@ -64,6 +65,7 @@ export class HarnessSdkJsonRpcServer {
   private llmFiber: { dispose(): Promise<void> } | undefined
   private readonly sessions = new Map<string, SessionRecord>()
   private readonly sessionCreations = new Map<string, Promise<SessionRecord>>()
+  private persistedSessionIds: Promise<Set<string>> | undefined
   private readonly ownedAgents = new WeakSet<Agent>()
   private readonly pendingApprovalIds = new Set<ApprovalRequestId>()
   private readonly disposers: (() => void)[] = []
@@ -256,7 +258,7 @@ export class HarnessSdkJsonRpcServer {
     if (existing) return existing
     const pending = this.sessionCreations.get(sessionId)
     if (pending) return pending
-    const creation = this.createSession(sessionId)
+    const creation = this.openSession(sessionId)
     this.sessionCreations.set(sessionId, creation)
     void creation.then(
       () => { this.sessionCreations.delete(sessionId) },
@@ -265,24 +267,35 @@ export class HarnessSdkJsonRpcServer {
     return creation
   }
 
-  private async createSession(sessionId: string): Promise<SessionRecord> {
+  private async openSession(sessionId: string): Promise<SessionRecord> {
     // No preset composition: this server's compositions keep the model-facing
     // rows in the host plane, so this agent reads them from the global layer. A
     // deployment that configures a roster has to join one here first
     // (@deepseek-ai/dsh-agent-presets README, "Composing a child agent").
-    const handle = await this.ctx.agents.create({
-      sessionId: SessionId(sessionId),
-      meta: { cwd: this.cwd },
-      agentOptions: {
-        provider: this.provider,
-        model: this.model,
-        ...this.maxTokens === undefined ? {} : { maxTokens: this.maxTokens },
-      },
-    })
+    const id = SessionId(sessionId)
+    const agentOptions = {
+      provider: this.provider,
+      model: this.model,
+      ...this.maxTokens === undefined ? {} : { maxTokens: this.maxTokens },
+    }
+    const persistedTask = this.persistedIds()
+    const persisted = persistedTask === undefined ? undefined : await persistedTask
+    const handle = persisted?.has(sessionId) === true
+      ? await this.ctx.agents.resume({ resumeSessionId: id, agentOptions })
+      : await this.ctx.agents.create({ sessionId: id, meta: { cwd: this.cwd }, agentOptions })
+    persisted?.add(sessionId)
     const rec: SessionRecord = { handle }
     this.ownedAgents.add(handle.agent)
     this.sessions.set(sessionId, rec)
     return rec
+  }
+
+  /** Snapshot materialized session identities once for this single-owner runtime. */
+  private persistedIds(): Promise<Set<string>> | undefined {
+    const persistence = this.ctx.get('sessionPersistence')
+    if (persistence === undefined) return undefined
+    this.persistedSessionIds ??= persistence.list().then(headers => new Set(headers.map(header => String(header.id))))
+    return this.persistedSessionIds
   }
 
   /** Claim the audit id belonging to one dispatched approval question. */
