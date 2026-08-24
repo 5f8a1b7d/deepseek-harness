@@ -262,6 +262,44 @@ describe('DeepSeekHarness', () => {
 })
 
 describe('HarnessClient', () => {
+  it('answers a server-to-client approval request through the configured responder', async () => {
+    const seen: { method: string; params: Record<string, unknown> }[] = []
+    const client = new HarnessClient(fakeLaunch({ FAKE_SERVER_REQUEST: '1' }, {
+      onRequest: (request) => {
+        seen.push(request)
+        return { outcome: 'allowed-once' }
+      },
+    }))
+    cleanups.push(() => client.close())
+    const responseSeen = client.subscribe(notification => notification.method === 'server.request.seen')
+
+    await client.initialize({ cwd: process.cwd(), provider: 'p', model: 'm' })
+    expect((await responseSeen.next()).params).toEqual({ result: { outcome: 'allowed-once' } })
+    expect(seen).toEqual([{
+      method: 'approval/request',
+      params: {
+        sessionId: 'approval-session',
+        approvalId: 'approval-1',
+        toolName: 'bash',
+        callId: 'call-1',
+        reason: 'needs wider access',
+      },
+    }])
+    responseSeen.close()
+  })
+
+  it('fails an unhandled server request closed with method-not-found', async () => {
+    const client = new HarnessClient(fakeLaunch({ FAKE_SERVER_REQUEST: '1' }))
+    cleanups.push(() => client.close())
+    const responseSeen = client.subscribe(notification => notification.method === 'server.request.seen')
+
+    await client.initialize({ cwd: process.cwd(), provider: 'p', model: 'm' })
+    expect((await responseSeen.next()).params).toMatchObject({
+      error: { code: -32601, message: 'method not found: approval/request' },
+    })
+    responseSeen.close()
+  })
+
   it('rejects a malformed cancellation acknowledgement', async () => {
     const client = new HarnessClient(fakeLaunch({ FAKE_HANG_TURN: '1', FAKE_MALFORMED_CANCEL: '1' }))
     cleanups.push(() => client.close())

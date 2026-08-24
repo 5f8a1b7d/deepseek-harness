@@ -24,6 +24,9 @@ export type {
   DeepSeekHarnessOptions,
   HarnessClientOptions,
   HarnessNotification,
+  HarnessServerRequest,
+  JsonRpcValue,
   NotificationFilter,
   RunResult,
+  ServerRequestHandler,
 } from './types.ts'

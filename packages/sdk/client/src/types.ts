@@ -16,6 +16,20 @@ export interface HarnessNotification {
   params: Record<string, unknown>
 }
 
+/** One server-to-client request delivered to the configured responder. */
+export interface HarnessServerRequest {
+  /** The JSON-RPC request method name. */
+  method: string
+  /** The raw params object; see `HarnessSdkServerRequestMap` for known methods. */
+  params: Record<string, unknown>
+}
+
+/** Lossless JSON value accepted as a server-request response. */
+export type JsonRpcValue = null | boolean | number | string | JsonRpcValue[] | { [key: string]: JsonRpcValue }
+
+/** Respond to one server request; resolving returns its JSON-RPC result. */
+export type ServerRequestHandler = (request: HarnessServerRequest) => JsonRpcValue | Promise<JsonRpcValue>
+
 /** Predicate deciding whether a subscription receives a notification. */
 export type NotificationFilter = (notification: HarnessNotification) => boolean
 
@@ -42,6 +56,8 @@ export interface HarnessClientOptions {
   disposeEofGraceMs?: number
   /** Termination confirmation window (ms) after SIGTERM/SIGKILL during `close()` (default 3000). */
   disposeGraceMs?: number
+  /** Optional responder for server-to-client requests such as `approval/request`. */
+  onRequest?: ServerRequestHandler
 }
 
 /** Options for the high-level {@link DeepSeekHarness} wrapper. */

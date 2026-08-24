@@ -257,6 +257,10 @@ export class HarnessClient {
     })
     const transport = new JsonRpcLineTransport(child.stdout, child.stdin)
     transport.onNotification((method, params) => { this.dispatchNotification({ method, params }) })
+    const onRequest = this.options.onRequest
+    if (onRequest !== undefined) {
+      transport.onRequest((method, params) => Promise.resolve(onRequest({ method, params })))
+    }
     transport.start()
     this.transport = transport
   }

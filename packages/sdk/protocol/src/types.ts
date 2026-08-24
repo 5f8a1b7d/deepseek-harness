@@ -11,6 +11,7 @@
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import type { SubagentStopReason } from '@deepseek-ai/dsh-subagent'
+import type { ApprovalOutcome, ApprovalRequestId } from '@deepseek-ai/dsh-user-approval/types'
 
 /** Parameters for the process-wide SDK handshake. */
 export interface InitializeParams {
@@ -54,6 +55,26 @@ export interface SessionCancelParams {
 export interface SessionCancelResult {
   /** Always true after the session's active work has converged to idle. */
   accepted: true
+}
+
+/** `approval/request` parameters sent by the runtime to its owning SDK client. */
+export interface ApprovalRequestParams {
+  /** Session whose open turn owns the question. */
+  sessionId: string
+  /** Durable approval audit identity. */
+  approvalId: ApprovalRequestId
+  /** Tool whose operation requires a decision. */
+  toolName: string
+  /** Exact tool call when the requester has one. */
+  callId?: string
+  /** Human-readable reason supplied by the requester. */
+  reason?: string
+}
+
+/** Closed answer to a runtime approval request. */
+export interface ApprovalRequestResult {
+  /** One-shot grant, rejection, withdrawal, or fail-closed unavailability. */
+  outcome: ApprovalOutcome
 }
 
 /** Deployment-mapped SDK outcome: `ok` for an accepted result, `error` otherwise. */
@@ -115,4 +136,9 @@ export interface HarnessSdkRequestMap {
   'session/prompt': { params: SessionPromptParams; result: SessionPromptResult }
   'session/cancel': { params: SessionCancelParams; result: SessionCancelResult }
   'shutdown': { params: undefined; result: Record<string, never> }
+}
+
+/** Server-to-client request methods with their param and result shapes. */
+export interface HarnessSdkServerRequestMap {
+  'approval/request': { params: ApprovalRequestParams; result: ApprovalRequestResult }
 }

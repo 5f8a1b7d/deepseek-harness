@@ -14,13 +14,21 @@ import JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import * as LlmDeepSeek from '@deepseek-ai/dsh-llm-deepseek'
 import SubagentRuntime, { type SubagentResult, type SubagentRunEndInfo } from '@deepseek-ai/dsh-subagent'
 import type { JsonRpcTransportPeer } from '@deepseek-ai/dsh-sdk-protocol'
+import ApprovalService from '@deepseek-ai/dsh-user-approval'
 import { HarnessSdkJsonRpcServer } from '../src/index.ts'
 
 class FakeTransport implements JsonRpcTransportPeer {
   notifications: { method: string; params?: Record<string, unknown> }[] = []
+  requests: { method: string; params: object; signal?: AbortSignal }[] = []
 
-  async request(method: string, params: object): Promise<unknown> {
-    throw new Error(`the SDK server should not call host JSON-RPC method ${method} with ${JSON.stringify(params)}`)
+  constructor(
+    private readonly answer?: (method: string, params: object, signal?: AbortSignal) => Promise<unknown>,
+  ) {}
+
+  async request(method: string, params: object, signal?: AbortSignal): Promise<unknown> {
+    this.requests.push({ method, params, ...(signal === undefined ? {} : { signal }) })
+    if (this.answer !== undefined) return await this.answer(method, params, signal)
+    throw new Error(`the SDK server should not call client JSON-RPC method ${method} with ${JSON.stringify(params)}`)
   }
 
   notify(method: string, params?: object): void {
@@ -63,6 +71,7 @@ async function makeHarness(storageDir: string) {
   const ctx = new Context()
   await ctx.plugin(agentCore, { workspaceContext: false })
   await ctx.plugin(SubagentRuntime)
+  await ctx.plugin(ApprovalService)
   await ctx.plugin(JsonlSessionPersistence, { root: storageDir })
   await new Promise(resolve => setTimeout(resolve, 50))
   return ctx
@@ -109,6 +118,98 @@ async function settleSubagent(
 }
 
 describe('HarnessSdkJsonRpcServer', () => {
+  it('round-trips approval requests only for its owned agent tree and fails closed on abort', { timeout: 15_000 }, async () => {
+    const storageDir = await mkdtemp(join(tmpdir(), 'dsh-jsonrpc-approval-'))
+    const llmServer = await mockCompletionServer()
+    vi.stubEnv('DEEPSEEK_API_KEY', 'test-key')
+    vi.stubEnv('DEEPSEEK_BASE_URL', llmServer.url)
+    let pendingSignal: AbortSignal | undefined
+    let releasePending!: (value: unknown) => void
+    const pendingAnswer = new Promise<unknown>((resolve) => { releasePending = resolve })
+    let answerMode: 'allow' | 'pending' | 'malformed' = 'allow'
+    const transport = new FakeTransport(async (_method, _params, signal) => {
+      if (answerMode === 'allow') return { outcome: 'allowed-once' }
+      if (answerMode === 'malformed') return { outcome: 'always' }
+      pendingSignal = signal
+      return pendingAnswer
+    })
+    const ctx = await makeHarness(storageDir)
+    try {
+      const server = new HarnessSdkJsonRpcServer(ctx, transport)
+      await server.initialize({ cwd: storageDir, provider: 'deepseek-official', model: 'approval-model' })
+      await server.prompt({ sessionId: 'approval-root', contentBlocks: [{ type: 'text', text: 'finish' }] })
+      const root = ctx.agents.get(SessionId('approval-root'))
+      if (root === undefined) throw new Error('SDK root was not created')
+      await root.whenIdle()
+
+      root.session.append('turn/start', { turn: 2 })
+      await expect(ctx.approval.request({
+        agent: root,
+        toolName: 'bash',
+        callId: 'call-root' as never,
+        reason: 'needs wider access',
+      })).resolves.toBe('allowed-once')
+      root.session.append('turn/end', { turn: 2, reason: { kind: 'completed' } })
+      expect(transport.requests.at(-1)).toMatchObject({
+        method: 'approval/request',
+        params: {
+          sessionId: 'approval-root',
+          toolName: 'bash',
+          callId: 'call-root',
+          reason: 'needs wider access',
+        },
+      })
+      expect((transport.requests.at(-1)?.params as { approvalId?: unknown }).approvalId).toBeTypeOf('string')
+
+      const childHandle = await root.ctx.agents.create({
+        sessionId: SessionId('approval-child'),
+        meta: { cwd: storageDir, parentSession: root.id },
+        agentOptions: { provider: 'deepseek-official', model: 'approval-model' },
+      })
+      childHandle.agent.session.append('turn/start', { turn: 1 })
+      await expect(ctx.approval.request({ agent: childHandle.agent, toolName: 'write' }))
+        .resolves.toBe('allowed-once')
+      childHandle.agent.session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+
+      const outsider = await ctx.agents.create({
+        sessionId: SessionId('approval-outsider'),
+        meta: { cwd: storageDir },
+        agentOptions: { provider: 'deepseek-official', model: 'approval-model' },
+      })
+      outsider.agent.session.append('turn/start', { turn: 1 })
+      const requestCount = transport.requests.length
+      await expect(ctx.approval.request({ agent: outsider.agent, toolName: 'foreign' }))
+        .resolves.toBe('unavailable')
+      expect(transport.requests).toHaveLength(requestCount)
+      outsider.agent.session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
+
+      answerMode = 'malformed'
+      root.session.append('turn/start', { turn: 3 })
+      await expect(ctx.approval.request({ agent: root, toolName: 'malformed' }))
+        .resolves.toBe('unavailable')
+      root.session.append('turn/end', { turn: 3, reason: { kind: 'completed' } })
+
+      answerMode = 'pending'
+      root.session.append('turn/start', { turn: 4 })
+      const abort = new AbortController()
+      const pending = ctx.approval.request({ agent: root, toolName: 'cancel-me', signal: abort.signal })
+      await vi.waitFor(() => { expect(pendingSignal).toBe(abort.signal) })
+      abort.abort()
+      await expect(pending).resolves.toBe('cancelled')
+      expect(pendingSignal?.aborted).toBe(true)
+      root.session.append('turn/end', { turn: 4, reason: { kind: 'aborted', reason: { kind: 'user' } } })
+      releasePending({ outcome: 'allowed-once' })
+
+      await outsider.dispose()
+      await childHandle.dispose()
+      await server.shutdown()
+    } finally {
+      releasePending({ outcome: 'unavailable' })
+      await ctx.fiber.dispose()
+      await rm(storageDir, { recursive: true, force: true })
+    }
+  })
+
   it('creates a harness agent and calls the configured OpenAI-compatible endpoint', { timeout: 15_000 }, async () => {
     const storageDir = await mkdtemp(join(tmpdir(), 'dsh-jsonrpc-'))
     const llmServer = await mockCompletionServer()
@@ -1001,6 +1102,6 @@ describe('HarnessSdkJsonRpcServer', () => {
     const server = new HarnessSdkJsonRpcServer(ctx, new FakeTransport())
 
     await expect(server.shutdown()).rejects.toBe(listenerFailure)
-    expect(on).toHaveBeenCalledTimes(4)
+    expect(on).toHaveBeenCalledTimes(6)
   })
 })

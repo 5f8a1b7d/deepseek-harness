@@ -31,7 +31,7 @@ The protocol client under the owned-run API: explicit `start()`/`initialize()`/`
 
 `close()` requests protocol `shutdown` (bounded by `shutdownTimeoutMs`, default 1000 ms), then walks a stdin-EOF → SIGTERM → SIGKILL ladder (`disposeEofGraceMs` default 6000, `disposeGraceMs` default 3000) until the process has actually exited. The ladder is private to this client: it runs outside any harness context, so it cannot ride the [`dsh-subprocess`](../../subprocess/README.md) service — the seam's documented exception for SDK-managed transports. It is idempotent, and a closed client refuses reuse.
 
-`HarnessClientOptions.env` replaces the child environment entirely when given (`undefined` inherits the parent's); callers own credential policy — `scrubbedParentEnv` from `dsh-subprocess` is the shared scrub base for isolation-minded launches.
+`HarnessClientOptions.env` replaces the child environment entirely when given (`undefined` inherits the parent's); callers own credential policy — `scrubbedParentEnv` from `dsh-subprocess` is the shared scrub base for isolation-minded launches. `HarnessClientOptions.onRequest` handles runtime-initiated requests. The SDK server uses it for `approval/request`; return `{ outcome: 'allowed-once' }`, `{ outcome: 'rejected' }`, `{ outcome: 'cancelled' }`, or `{ outcome: 'unavailable' }`. Leaving the handler unset answers JSON-RPC method-not-found, and throwing rejects the request, so the runtime fails closed instead of silently granting access.
 
 ## Model Experience
 
@@ -45,4 +45,5 @@ None; this package neither assembles nor sends a provider request.
 
 - **No bundled-runtime resolution** — callers name the runtime executable explicitly; packaged-executable discovery stays Python-side until a TypeScript distribution consumer exists.
 - **No per-prompt result or cancel** — low-level `prompt()` returns only an enqueue receipt; `session/cancel` is deliberately session-scoped and clears every item queued before its cancellation edge.
-- **Client→server notifications and server→client requests are unimplemented** on both wire ends; the transport carries them for future approval flows.
+- **Client→server notifications remain unimplemented**; server→client requests are available through `onRequest`, currently for live approval only.
+- **Approval recovery is process-local** — a client can answer a live `approval/request`, but reconnecting after runtime exit does not yet recover that unanswered interaction.

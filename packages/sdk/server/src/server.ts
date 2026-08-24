@@ -14,7 +14,9 @@ import { SessionId } from '@deepseek-ai/dsh-session'
 import type SubagentRuntime from '@deepseek-ai/dsh-subagent'
 import type { SubagentRunEndInfo } from '@deepseek-ai/dsh-subagent'
 import * as LlmDeepSeek from '@deepseek-ai/dsh-llm-deepseek'
+import type { ApprovalOutcome, ApprovalRequest, ApprovalRequestId } from '@deepseek-ai/dsh-user-approval'
 import type {
+  ApprovalRequestParams,
   InitializeParams,
   InitializeResult,
   JsonRpcTransportPeer,
@@ -30,6 +32,8 @@ import type {
 interface SessionRecord {
   handle: AgentHandle
 }
+
+const APPROVAL_OUTCOMES: readonly ApprovalOutcome[] = ['allowed-once', 'rejected', 'cancelled', 'unavailable']
 
 /** Recover the delegating parent from the service-owned scoped carrier. */
 function subagentParentOf(carrier: Scoped<SubagentRuntime>): Agent {
@@ -60,6 +64,8 @@ export class HarnessSdkJsonRpcServer {
   private llmFiber: { dispose(): Promise<void> } | undefined
   private readonly sessions = new Map<string, SessionRecord>()
   private readonly sessionCreations = new Map<string, Promise<SessionRecord>>()
+  private readonly ownedAgents = new WeakSet<Agent>()
+  private readonly pendingApprovalIds = new Set<ApprovalRequestId>()
   private readonly disposers: (() => void)[] = []
   private shutdownTask: Promise<Record<string, never>> | undefined
   private shuttingDown = false
@@ -70,6 +76,11 @@ export class HarnessSdkJsonRpcServer {
     private readonly options: HarnessSdkJsonRpcServerOptions = {},
   ) {
     const serverOptions = this.options
+    this.disposers.push(ctx.on('agent/created', ({ agent }) => {
+      const parentId = agent.session.header.parentSession
+      const parent = parentId === undefined ? undefined : ctx.agents.get(parentId)
+      if (parent !== undefined && this.ownedAgents.has(parent)) this.ownedAgents.add(agent)
+    }))
     this.disposers.push(ctx.on('session/event', (session, event) => {
       const payload: SessionEventNotification = { sessionId: String(session.id), event }
       this.transport.notify('session.event', payload)
@@ -102,6 +113,23 @@ export class HarnessSdkJsonRpcServer {
         ...(info.lastAssistantMessage === undefined ? {} : { lastAssistantMessage: info.lastAssistantMessage }),
       }
       transport.notify('subagent.finished', payload)
+    }))
+    this.disposers.push(ctx.on('approval/request', (request, next) => {
+      if (!this.ownedAgents.has(request.agent)) return next()
+      if (request.signal?.aborted === true) return Promise.resolve<ApprovalOutcome>('cancelled')
+      const approvalId = this.claimApprovalId(request)
+      if (approvalId === undefined) return next()
+      const params: ApprovalRequestParams = {
+        sessionId: String(request.agent.session.id),
+        approvalId,
+        toolName: request.toolName,
+        ...(request.callId === undefined ? {} : { callId: request.callId }),
+        ...(request.reason === undefined ? {} : { reason: request.reason }),
+      }
+      return this.transport.request('approval/request', params, request.signal).then(
+        result => approvalOutcomeOf(result),
+        () => request.signal?.aborted === true ? 'cancelled' : 'unavailable',
+      ).finally(() => { this.pendingApprovalIds.delete(approvalId) })
     }))
   }
 
@@ -252,11 +280,37 @@ export class HarnessSdkJsonRpcServer {
       },
     })
     const rec: SessionRecord = { handle }
+    this.ownedAgents.add(handle.agent)
     this.sessions.set(sessionId, rec)
     return rec
+  }
+
+  /** Claim the audit id belonging to one dispatched approval question. */
+  private claimApprovalId(request: ApprovalRequest): ApprovalRequestId | undefined {
+    const decided = new Set<ApprovalRequestId>()
+    for (let index = request.agent.session.events.length - 1; index >= 0; index -= 1) {
+      const event = request.agent.session.events[index]
+      if (event?.type === 'approval/decided') {
+        decided.add(event.data.id)
+        continue
+      }
+      if (event?.type !== 'approval/asked') continue
+      if (decided.has(event.data.id) || this.pendingApprovalIds.has(event.data.id)) continue
+      if ((request.callId ?? null) !== (event.data.callId ?? null)) continue
+      this.pendingApprovalIds.add(event.data.id)
+      return event.data.id
+    }
+    return undefined
   }
 
   private hasAdapterFor(provider: string): boolean {
     return this.ctx.get('llm')?.listProviders().some(entry => entry.id === provider) ?? false
   }
+}
+
+/** Validate an untrusted client approval response, failing closed on every miss. */
+function approvalOutcomeOf(value: unknown): ApprovalOutcome {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return 'unavailable'
+  const outcome = (value as Record<string, unknown>).outcome
+  return APPROVAL_OUTCOMES.includes(outcome as ApprovalOutcome) ? outcome as ApprovalOutcome : 'unavailable'
 }

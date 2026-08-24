@@ -43,6 +43,8 @@ with DeepSeekHarness(
 
 `HarnessClient` 会在运行时进程的整个生命周期内保留已发现的 subagent 谱系。每次执行 `Session.run()` 时，`RunResult.notifications` 与 `on_notification` 会按协议传输顺序收到根会话及所有已知后代的通知，其中包括嵌套 subagent 的生命周期事件与会话事件。`RunResult.events` 只包含根会话事件，因此后代消息不会覆盖根会话回复。底层 `session_prompt()` 会立即返回已排队消息的 `MessageId`；绕过 `Session.run()` 的调用方必须自行负责后续的活动边界。`session_cancel()` 与 `Session.cancel()` 会停止目标会话的活动轮次和排队工作，并且仅在运行时确认 agent 已进入 idle 后返回。
 
+底层 `HarnessClient.next_request()` 与 `respond()` 可共同处理 `approval/request` 等运行时发起的请求。请让请求消费者与阻塞式 `Session.run()` 并发运行，检查 `request.method` 和 `request.params`，再以同一个 `request.id` 返回 `{"outcome": "allowed-once"}`、`{"outcome": "rejected"}`、`{"outcome": "cancelled"}` 或 `{"outcome": "unavailable"}` 之一。缺失应答器、非法结果、传输失败或取消都会按安全关闭处理。这只是实时桥接；运行时退出后重新连接，尚不能恢复未应答的审批。
+
 也可以通过 `DSH_CORDIS_CONFIG` 为运行时子进程指定配置。注入逻辑位于 `HarnessClient.start()`，因此底层客户端按默认方式启动时也具有该行为：如果启动方式最终解析为内置运行时，且既没有设置 `cordis`，也没有设置非空的 `DSH_CORDIS_CONFIG`（运行时将空值视为未设置，注入检查也是如此），系统就会使用内置默认配置；显式指定 `runtime_bin`、`bridge_bin` 或 `launch_args_override` 时，则会完全禁用该注入。运行时载体（生产用 exe 与仅限开发的 `node` 闭包）及其获取方式见 [sdk-runtime README](https://github.com/deepseek-ai/deepseek-harness/blob/master/python/sdk-runtime/README.md)。
 
 `cwd` 与 `runtime_cwd` 会在启动子进程、注入环境变量和协议握手前解析为绝对路径。公开 API 只暴露由 SDK 直接应用的选项：部署 persona 和持久化配置应在 `cordis.yml` 中定义；`session_root` 则保留为设置 `DSH_SESSION_ROOT` 的高层便捷参数。

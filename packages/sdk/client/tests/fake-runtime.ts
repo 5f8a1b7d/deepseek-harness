@@ -34,6 +34,8 @@
  *   cancel-during-handshake window).
  * - `FAKE_HANG_PROMPT`: never answer `session/prompt` (for timeout/dispose tests).
  * - `FAKE_HANG_TURN`: accept a prompt but remain running until `session/cancel`.
+ * - `FAKE_SERVER_REQUEST`: send `approval/request` after initialization and
+ *   report the client's response as `server.request.seen`.
  * - `FAKE_STREAM_THEN_MALFORMED`: stream a text chunk for the prompt, then
  *   answer `{}` (no accepted) — same-pipe ordering makes the chunk arrive
  *   before the protocol failure (partial-output retention probe).
@@ -158,7 +160,17 @@ function sessionIdOf(params: Record<string, unknown> | undefined): string {
 const reader = createInterface({ input: process.stdin })
 reader.on('line', (line) => {
   if (line.trim().length === 0) return
-  const frame = JSON.parse(line) as { id?: string | number; method?: string; params?: Record<string, unknown> }
+  const frame = JSON.parse(line) as {
+    id?: string | number
+    method?: string
+    params?: Record<string, unknown>
+    result?: unknown
+    error?: unknown
+  }
+  if (frame.method === undefined && frame.id === 'fake-server-request') {
+    notify('server.request.seen', frame.error === undefined ? { result: frame.result } : { error: frame.error })
+    return
+  }
   if (frame.method === undefined || frame.id === undefined) return
   const respond = (result: object): void => { write({ jsonrpc: '2.0', id: frame.id, result }) }
   switch (frame.method) {
@@ -194,6 +206,20 @@ reader.on('line', (line) => {
         return
       }
       respond({ serverInfo: { name: 'deepseek-harness-sdk-runtime', version: '0.0.1' } })
+      if (env.FAKE_SERVER_REQUEST !== undefined) {
+        write({
+          jsonrpc: '2.0',
+          id: 'fake-server-request',
+          method: 'approval/request',
+          params: {
+            sessionId: 'approval-session',
+            approvalId: 'approval-1',
+            toolName: 'bash',
+            callId: 'call-1',
+            reason: 'needs wider access',
+          },
+        })
+      }
       return
     case 'session/prompt': {
       const sessionId = sessionIdOf(frame.params)
