@@ -33,6 +33,7 @@
  *   arrives, then poll for the GO file before answering (deterministic
  *   cancel-during-handshake window).
  * - `FAKE_HANG_PROMPT`: never answer `session/prompt` (for timeout/dispose tests).
+ * - `FAKE_HANG_TURN`: accept a prompt but remain running until `session/cancel`.
  * - `FAKE_STREAM_THEN_MALFORMED`: stream a text chunk for the prompt, then
  *   answer `{}` (no accepted) — same-pipe ordering makes the chunk arrive
  *   before the protocol failure (partial-output retention probe).
@@ -74,6 +75,7 @@ function notify(method: string, params: object): void {
 }
 
 let seq = 0
+const activeSessions = new Set<string>()
 function event(sessionId: string, type: string, data: object): void {
   notify('session.event', { sessionId, event: { type, seq: seq++, time: 0, data } })
 }
@@ -217,9 +219,24 @@ reader.on('line', (line) => {
         respond({})
         return
       }
+      if (env.FAKE_HANG_TURN !== undefined) {
+        event(sessionId, 'turn/start', { turn: 0 })
+        activeSessions.add(sessionId)
+        respond({ messageId })
+        return
+      }
       runTurn(sessionId)
       notify('session.status', { sessionId, status: 'idle' })
       respond({ messageId })
+      return
+    }
+    case 'session/cancel': {
+      const sessionId = sessionIdOf(frame.params)
+      if (activeSessions.delete(sessionId)) {
+        event(sessionId, 'turn/end', { turn: 0, reason: { kind: 'aborted' } })
+        notify('session.status', { sessionId, status: 'idle' })
+      }
+      respond(env.FAKE_MALFORMED_CANCEL === undefined ? { accepted: true } : {})
       return
     }
     case 'shutdown':

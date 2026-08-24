@@ -18,6 +18,8 @@ import type {
   InitializeParams,
   InitializeResult,
   JsonRpcTransportPeer,
+  SessionCancelParams,
+  SessionCancelResult,
   SessionEventNotification,
   SessionPromptParams,
   SessionPromptResult,
@@ -143,6 +145,24 @@ export class HarnessSdkJsonRpcServer {
   }
 
   /**
+   * Cancel one SDK-owned session and wait for its activity to reach idle.
+   * Cancellation clears work already queued on that session; input accepted
+   * after the cancellation edge belongs to a later activity.
+   * @param params - target session; unknown or detached sessions reject.
+   * @returns acknowledgement after the agent reaches quiescence.
+   */
+  async cancel(params: SessionCancelParams): Promise<SessionCancelResult> {
+    const rec = this.sessions.get(params.sessionId)
+    if (rec === undefined) throw new Error(`SDK session not found: ${params.sessionId}`)
+    if (this.ctx.agents.get(rec.handle.agent.id) !== rec.handle.agent) {
+      throw new Error(`session agent was disposed outside the server: ${params.sessionId}`)
+    }
+    rec.handle.agent.cancel({ kind: 'user' })
+    await rec.handle.agent.whenIdle()
+    return { accepted: true }
+  }
+
+  /**
    * Dispose server-owned agents, adapter, and subscriptions to quiescence.
    * The surrounding context remains running.
    * @returns empty JSON-RPC result.
@@ -193,6 +213,8 @@ export class HarnessSdkJsonRpcServer {
         return this.initialize(params as unknown as InitializeParams)
       case 'session/prompt':
         return this.prompt(params as unknown as SessionPromptParams)
+      case 'session/cancel':
+        return this.cancel(params as unknown as SessionCancelParams)
       case 'shutdown':
         return this.shutdown()
       default:

@@ -126,6 +126,25 @@ describe('DeepSeekHarness', () => {
     await harness.close()
   })
 
+  it('cancels a running session and waits for its server-side idle edge', async () => {
+    const harness = harnessWith({ FAKE_HANG_TURN: '1' })
+    const session = harness.session('cancel-running')
+    const running = Promise.withResolvers<undefined>()
+    const run = session.run('keep working', {
+      onNotification: (notification) => {
+        if (notification.method === 'session.status' && notification.params.status === 'running') running.resolve(undefined)
+      },
+    })
+
+    await running.promise
+    await session.cancel()
+    const result = await run
+    expect(result.events.map(event => event.type)).toEqual([
+      'agent/inbox/spliced', 'turn/start', 'turn/end',
+    ])
+    expect(result.finalResponse).toBe('')
+  })
+
   it('keeps events root-scoped while streaming notifications for the session tree', async () => {
     const harness = harnessWith({ FAKE_SUBAGENT: '1' })
     const seen: HarnessNotification[] = []
@@ -243,6 +262,14 @@ describe('DeepSeekHarness', () => {
 })
 
 describe('HarnessClient', () => {
+  it('rejects a malformed cancellation acknowledgement', async () => {
+    const client = new HarnessClient(fakeLaunch({ FAKE_HANG_TURN: '1', FAKE_MALFORMED_CANCEL: '1' }))
+    cleanups.push(() => client.close())
+    await client.initialize({ cwd: process.cwd(), provider: 'p', model: 'm' })
+    await client.prompt('cancel-malformed', normalizeInput('hi'))
+    await expect(client.cancel('cancel-malformed')).rejects.toThrow(SdkProtocolError)
+  })
+
   it('times out a hung request at the per-call bound', async () => {
     const client = new HarnessClient(fakeLaunch({ FAKE_HANG_PROMPT: '1' }))
     cleanups.push(() => client.close())

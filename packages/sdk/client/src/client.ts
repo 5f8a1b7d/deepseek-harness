@@ -18,6 +18,7 @@ import {
   JsonRpcResponseError,
   type InitializeParams,
   type InitializeResult,
+  type SessionCancelParams,
   type SessionPromptParams,
 } from '@deepseek-ai/dsh-sdk-protocol'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
@@ -177,9 +178,9 @@ class NotificationSubscriptionImpl implements NotificationSubscription {
  *
  * The subprocess starts lazily on {@link start} and is owned by this instance
  * until {@link close}, which requests protocol `shutdown` and then walks the
- * shared EOF → SIGTERM → SIGKILL dispose ladder to quiescence. There is no
- * wire-level cancel: a timed-out request stays running server-side until the
- * runtime is closed.
+ * shared EOF → SIGTERM → SIGKILL dispose ladder to quiescence. Session
+ * cancellation is explicit; timing out an arbitrary request still abandons
+ * only the client-side waiter.
  */
 export class HarnessClient {
   private child: ChildProcess | undefined
@@ -287,6 +288,19 @@ export class HarnessClient {
       throw new SdkProtocolError(`session/prompt returned no message id: ${JSON.stringify(result)}`)
     }
     return result.messageId
+  }
+
+  /**
+   * Cancel one SDK session's current activity and queued work.
+   * @param sessionId - target session; the runtime rejects unknown sessions.
+   * @returns after the runtime reports that the agent has reached idle.
+   */
+  async cancel(sessionId: string): Promise<void> {
+    const params: SessionCancelParams = { sessionId }
+    const result = await this.request('session/cancel', { ...params })
+    if (!isRecord(result) || result.accepted !== true) {
+      throw new SdkProtocolError(`session/cancel returned no acknowledgement: ${JSON.stringify(result)}`)
+    }
   }
 
   /**

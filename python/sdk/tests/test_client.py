@@ -655,6 +655,40 @@ for line in sys.stdin:
             client.session_prompt("main", [{"type": "text", "text": "fix it"}])
 
 
+@pytest.mark.parametrize("accepted", [True, False])
+def test_session_cancel_requires_quiescent_acknowledgement(
+    tmp_path: Path, accepted: bool
+) -> None:
+    script = tmp_path / "fake_bridge.py"
+    script.write_text(
+        f"""
+import json
+import sys
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    method = msg.get("method")
+    if method == "initialize":
+        print(json.dumps({{"jsonrpc": "2.0", "id": msg["id"], "result": {{"serverInfo": {{"name": "fake-dsh"}}}}}}), flush=True)
+    elif method == "session/cancel":
+        print(json.dumps({{"jsonrpc": "2.0", "id": msg["id"], "result": {{"accepted": {accepted!r}}}}}), flush=True)
+    elif method == "shutdown":
+        print(json.dumps({{"jsonrpc": "2.0", "id": msg["id"], "result": {{}}}}), flush=True)
+        break
+""".strip()
+    )
+
+    with DeepSeekHarness(
+        launch_args_override=(sys.executable, str(script)), cwd=str(tmp_path)
+    ) as harness:
+        session = harness.start_session("main")
+        if accepted:
+            session.cancel()
+        else:
+            with pytest.raises(TypeError, match="accepted=true"):
+                session.cancel()
+
+
 def test_client_routes_bridge_requests_and_sends_responses(tmp_path: Path) -> None:
     script = tmp_path / "fake_bridge.py"
     script.write_text(

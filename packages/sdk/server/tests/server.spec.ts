@@ -209,6 +209,44 @@ describe('HarnessSdkJsonRpcServer', () => {
     expect(otherHandle.dispose).toHaveBeenCalledOnce()
   })
 
+  it('cancels one known SDK session and acknowledges only after it reaches idle', async () => {
+    const idle = Promise.withResolvers<undefined>()
+    const cancel = vi.fn<Agent['cancel']>()
+    const agent = ({
+      id: SessionId('cancel-me'),
+      followup: vi.fn<Agent['followup']>(),
+      cancel,
+      whenIdle: vi.fn(() => idle.promise),
+    } satisfies Pick<Agent, 'id' | 'followup' | 'cancel' | 'whenIdle'>) as unknown as Agent
+    const handle = { agent, dispose: vi.fn(() => Promise.resolve()) }
+    let live = true
+    const ctx = {
+      on: vi.fn(() => () => undefined),
+      agents: {
+        create: vi.fn(async () => handle),
+        get: (id: SessionId) => live && String(id) === 'cancel-me' ? agent : undefined,
+      },
+      get: () => undefined,
+    } as unknown as Context
+    const server = new HarnessSdkJsonRpcServer(ctx, new FakeTransport())
+    await server.prompt({ sessionId: 'cancel-me', contentBlocks: [{ type: 'text', text: 'work' }] })
+
+    let settled = false
+    const cancellation = server.cancel({ sessionId: 'cancel-me' }).then((result) => {
+      settled = true
+      return result
+    })
+    expect(cancel).toHaveBeenCalledWith({ kind: 'user' })
+    expect(settled).toBe(false)
+
+    idle.resolve(undefined)
+    await expect(cancellation).resolves.toEqual({ accepted: true })
+    await expect(server.cancel({ sessionId: 'unknown' })).rejects.toThrow('SDK session not found: unknown')
+    live = false
+    await expect(server.cancel({ sessionId: 'cancel-me' })).rejects.toThrow('session agent was disposed outside the server: cancel-me')
+    await server.shutdown()
+  })
+
   it('rejects a prompt for a session whose agent was disposed outside the server', async () => {
     const followup = vi.fn<Agent['followup']>()
     const agent = ({

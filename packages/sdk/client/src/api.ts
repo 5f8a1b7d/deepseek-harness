@@ -137,6 +137,16 @@ export class HarnessSession {
   constructor(readonly harness: DeepSeekHarness, readonly id: string) {}
 
   /**
+   * Cancel this session's active turn and queued work, then await idle.
+   * Safe to call concurrently with {@link run}.
+   * @returns after server-side cancellation has converged to quiescence.
+   */
+  async cancel(): Promise<void> {
+    await this.harness.start()
+    await this.harness.client.cancel(this.id)
+  }
+
+  /**
    * Queue one prompt, then observe the whole session through its next idle.
    * @param input - prompt text, or content blocks sent verbatim.
    * @param options - optional per-notification observer.

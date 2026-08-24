@@ -129,6 +129,10 @@ class Session:
         self.harness = harness
         self.id = session_id
 
+    def cancel(self) -> None:
+        """Cancel this session's active turn and queued work, waiting for idle."""
+        self.harness.client.session_cancel(self.id)
+
     def run(
         self,
         input: str | list[JsonObject],

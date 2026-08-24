@@ -15,7 +15,7 @@ from typing import Callable, TypeAlias, TypeVar
 from pydantic import BaseModel
 
 from .errors import JsonRpcError, TransportClosedError
-from .models import IncomingRequest, InitializeResponse, JsonObject, JsonValue, Notification
+from .models import IncomingRequest, InitializeResponse, JsonObject, JsonValue, Notification, SessionCancelResponse
 
 ModelT = TypeVar("ModelT", bound=BaseModel)
 NotificationFilter: TypeAlias = Callable[[Notification], bool]
@@ -153,6 +153,16 @@ class HarnessClient:
             notification_subscription=notification_subscription,
         )
         return response.messageId
+
+    def session_cancel(self, session_id: str) -> None:
+        """Cancel a session's current activity and queued work, waiting for idle."""
+        response = self.request(
+            "session/cancel",
+            {"sessionId": session_id},
+            response_model=SessionCancelResponse,
+        )
+        if response.accepted is not True:
+            raise TypeError("session/cancel response must acknowledge accepted=true")
 
     def request(
         self,
