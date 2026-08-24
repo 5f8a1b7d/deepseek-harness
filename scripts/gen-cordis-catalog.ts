@@ -290,6 +290,7 @@ export const LINK_MAP: Readonly<Record<string, string>> = {
   ApprovalOutcome: 'approval.md',
   ApprovalPolicy: 'approval.md',
   ApprovalRequest: 'approval.md',
+  ApprovalDispatchRequest: 'approval.md',
   ApprovalService: 'approval.md',
   EncodedImageAttachment: 'attachment.md',
   ImageAttachmentRef: 'attachment.md',

@@ -27,7 +27,7 @@ declare module '@deepseek-ai/cordis' {
      * @param req - the pending decision (agent, tool identity, reason, signal).
      * @mode waterfall
      */
-    'approval/request'(this: Scoped<ApprovalService>, req: ApprovalRequest, next: () => Promise<ApprovalOutcome>): Promise<ApprovalOutcome>
+    'approval/request'(this: Scoped<ApprovalService>, req: ApprovalDispatchRequest, next: () => Promise<ApprovalOutcome>): Promise<ApprovalOutcome>
   }
 }
 
@@ -173,6 +173,31 @@ export interface ApprovalRequest {
   readonly signal?: AbortSignal
 }
 
+/** One audited approval request delivered to the composed answerer chain. */
+export interface ApprovalDispatchRequest extends ApprovalRequest {
+  /** Stable identity already committed in the matching `approval/asked` event. */
+  readonly id: ApprovalRequestId
+}
+
+/**
+ * Verify that a dispatched request names its matching, still-unanswered audit
+ * fact. Answerers use this before exposing a same-process event on an external
+ * authority channel; a direct event dispatch cannot forge service admission.
+ * @param req - dispatched request whose audit identity and fields are checked.
+ * @returns true only while the matching authenticated ask remains unanswered.
+ */
+export function isPendingApprovalRequest(req: ApprovalDispatchRequest): boolean {
+  for (let index = req.agent.session.events.length - 1; index >= 0; index -= 1) {
+    const event = req.agent.session.events[index]
+    if (event?.type === 'approval/decided' && event.data.id === req.id) return false
+    if (event?.type !== 'approval/asked' || event.data.id !== req.id) continue
+    return event.data.toolName === req.toolName
+      && (event.data.callId ?? null) === (req.callId ?? null)
+      && (event.data.reason ?? null) === (req.reason ?? null)
+  }
+  return false
+}
+
 /** Plugin config. All optional — `static Config` supplies the defaults. */
 export interface Config {
   /**
@@ -270,7 +295,8 @@ export class ApprovalService extends Service {
       ...req.callId !== undefined ? { callId: req.callId } : {},
       ...req.reason !== undefined ? { reason: req.reason } : {},
     })
-    const outcome = await this.decide(req, session)
+    const dispatched: ApprovalDispatchRequest = { ...req, id }
+    const outcome = await this.decide(dispatched, session)
     session.append('approval/decided', { id, outcome })
     return outcome
   }
@@ -301,7 +327,7 @@ export class ApprovalService extends Service {
    * @param session - the request agent's session used for policy lookup.
    * @returns the normalized closed outcome.
    */
-  private async decide(req: ApprovalRequest, session: Session): Promise<ApprovalOutcome> {
+  private async decide(req: ApprovalDispatchRequest, session: Session): Promise<ApprovalOutcome> {
     const signal = req.signal
     if (signal?.aborted) return 'cancelled'
     // The 'never' policy is decided HERE, before any dispatch: a listener

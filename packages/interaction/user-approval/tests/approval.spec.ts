@@ -7,7 +7,7 @@ import type { Scope } from '@deepseek-ai/dsh-scope'
 import SessionStore, { Session, SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import ApprovalService, { ApprovalOutcome, ApprovalRequest, effectiveApprovalPolicy, setApprovalPolicy } from '@deepseek-ai/dsh-user-approval'
+import ApprovalService, { ApprovalOutcome, ApprovalRequest, type ApprovalDispatchRequest, effectiveApprovalPolicy, isPendingApprovalRequest, setApprovalPolicy } from '@deepseek-ai/dsh-user-approval'
 
 /**
  * A minimal Agent stand-in — the service only reaches `agent.session.append`
@@ -17,12 +17,15 @@ import ApprovalService, { ApprovalOutcome, ApprovalRequest, effectiveApprovalPol
  */
 function fakeAgent(seed: Array<{ type: string }> = [{ type: 'turn/start' }, { type: 'user/message' }]): { agent: Agent; appended: Array<{ type: string; data: Record<string, unknown> }> } {
   const appended: Array<{ type: string; data: Record<string, unknown> }> = []
+  const events = [...seed] as unknown as SessionEvent[]
   const agent = {
     session: {
-      events: seed,
+      events,
       append: (type: string, data: Record<string, unknown>) => {
         appended.push({ type, data })
-        return { type, data } as unknown as SessionEvent
+        const event = { type, data } as unknown as SessionEvent
+        events.push(event)
+        return event
       },
     },
   } as unknown as Agent
@@ -79,17 +82,19 @@ describe('ApprovalService.request', () => {
     expect(Object.keys(appended[0]?.data ?? {}).sort()).toEqual(['id', 'toolName'])
   })
 
-  it('borrows the exact readonly request for scoped dispatch and audit', async () => {
+  it('dispatches the committed audit identity with the readonly request fields', async () => {
     const ctx = await mounted()
     const { agent, appended } = fakeAgent()
     let scope!: Scope
     const scopeFiber = await ctx.plugin(Object.assign((inner: Context) => {
       scope = createScope(inner, agent)
     }, { inject: ['approval'] }))
-    let received: ApprovalRequest | undefined
+    let received: ApprovalDispatchRequest | undefined
+    let authenticatedDuringDispatch = false
     let carrier: unknown
     scope.ctx.on('approval/request', function (req) {
       received = req
+      authenticatedDuringDispatch = isPendingApprovalRequest(req)
       carrier = carrierKeyOf(this)
       return Promise.resolve<ApprovalOutcome>('allowed-once')
     })
@@ -101,7 +106,11 @@ describe('ApprovalService.request', () => {
 
     await expect(ctx.approval.request(request)).resolves.toBe('allowed-once')
     expect(carrier).toBe(agent)
-    expect(received).toBe(request)
+    expect(received).toMatchObject(request)
+    expect(received?.id).toBe(appended[0]?.data['id'])
+    expect(authenticatedDuringDispatch).toBe(true)
+    if (received === undefined) throw new Error('approval request was not dispatched')
+    expect(isPendingApprovalRequest(received)).toBe(false)
     expect(appended).toHaveLength(2)
     expect(appended[0]?.data).toMatchObject({
       toolName: 'scoped-tool',

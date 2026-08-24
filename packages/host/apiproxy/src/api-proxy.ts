@@ -86,7 +86,7 @@ import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import { SessionTitleInvalidError } from '@deepseek-ai/dsh-session-title'
 import type { CallId } from '@deepseek-ai/dsh-llm/brand'
 import type { ScopeKey } from '@deepseek-ai/dsh-scope'
-import type { ApprovalOutcome, ApprovalRequestId } from '@deepseek-ai/dsh-user-approval'
+import { isPendingApprovalRequest, type ApprovalOutcome, type ApprovalRequestId } from '@deepseek-ai/dsh-user-approval'
 // Side-effect type import: resolves the `approval/request` waterfall and
 // `ctx.get('approval')` without a value dependency on the seam (optional composition).
 import type {} from '@deepseek-ai/dsh-user-approval'
@@ -1366,37 +1366,8 @@ export function createApiProxy(ctx: Context, defaults: ApiProxyDefaults): ApiPro
       // the signal fired — never invoked, entry pending forever, zombie frame
       // on every mux replay. Settle synchronously instead of publishing.
       if (req.signal?.aborted === true) return Promise.resolve<ApprovalOutcome>('cancelled')
-      // The audit pair `approval/asked` is already appended by the service
-      // before dispatch, but dispatch rides a microtask: parallel tool calls
-      // can append several asked events before any answerer runs. THIS
-      // request's event is therefore the newest asked event that is still
-      // undecided, unclaimed by another pending entry, and — when the ask
-      // names a call — carries the same callId.
-      const events = req.agent.session.events
-      const claimed = new Set<ApprovalRequestId>()
-      for (const entry of pendingApprovals.values()) claimed.add(entry.approvalId)
-      const decided = new Set<ApprovalRequestId>()
-      let approvalId: ApprovalRequestId | undefined
-      for (let i = events.length - 1; i >= 0; i -= 1) {
-        const event = events[i] as SessionEvent
-        if (event.type === 'approval/decided') {
-          decided.add(event.data.id)
-        } else if (event.type === 'approval/asked') {
-          if (decided.has(event.data.id) || claimed.has(event.data.id)) continue
-          // Symmetric pairing: a callId-bearing ask only takes its own call's
-          // record, and a callId-less ask only takes a callId-less record —
-          // so neither shape can steal the other's audit id under parallel
-          // asks. (Today every producer — the tool executor — passes callId;
-          // the callId-less arm guards any future non-tool asker.)
-          if ((req.callId ?? null) !== (event.data.callId ?? null)) continue
-          approvalId = event.data.id
-          break
-        }
-      }
-      // No asked event means the request bypassed the service's audit path —
-      // not this channel's question; delegate to the fail-closed default.
-      if (approvalId === undefined) return next()
-      const id = approvalId
+      if (!isPendingApprovalRequest(req)) return next()
+      const id = req.id
       return new Promise<ApprovalOutcome>((resolve) => {
         const settle = (outcome: ApprovalOutcome): void => {
           /* v8 ignore next 3 -- defensive double-settle guard: respond() routes

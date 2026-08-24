@@ -192,7 +192,7 @@ describe('approval pending registry', () => {
     cancelled.abort()
     const outcome = await ctx.waterfall(
       'approval/request',
-      { agent, toolName: 'bash', signal: cancelled.signal },
+      { id: 'pre-aborted' as ApprovalRequestId, agent, toolName: 'bash', signal: cancelled.signal },
       () => Promise.resolve('unavailable' as const),
     )
     expect(outcome).toBe('cancelled')
@@ -263,7 +263,7 @@ describe('approval pending registry', () => {
     const frames = mux.envelopes.filter(e => e.payload.type === 'approval/requested')
     const frameA = frames.find(e => requestedOf(e.payload).callId === 'call-a') as RpcRequest<MuxFrame>
     const frameB = frames.find(e => requestedOf(e.payload).callId === 'call-b') as RpcRequest<MuxFrame>
-    // Each frame claimed the asked event with its own callId, not merely the newest.
+    // Each frame carries the service-generated identity of its own audit event.
     const askedIdByCall = new Map(agent.session.events
       .filter(event => event.type === 'approval/asked')
       .map(event => [String(event.data.callId), event.data.id]))
@@ -279,7 +279,7 @@ describe('approval pending registry', () => {
     abort.abort()
   })
 
-  it('gives parallel callId-less asks distinct audit ids (claimed-entry skip); both stay answerable', async () => {
+  it('gives parallel callId-less asks distinct service-generated audit ids; both stay answerable', async () => {
     const { ctx, api } = await harness()
     const abort = new AbortController()
     const mux = openMux(api, abort)
@@ -290,8 +290,7 @@ describe('approval pending registry', () => {
     const frames = mux.envelopes.filter(e => e.payload.type === 'approval/requested')
     const frameA = frames.find(e => requestedOf(e.payload).toolName === 'alpha') as RpcRequest<MuxFrame>
     const frameB = frames.find(e => requestedOf(e.payload).toolName === 'beta') as RpcRequest<MuxFrame>
-    // Without a callId the pairing is heuristic, but never shared: the second
-    // dispatch skips the id the first pending entry already claimed.
+    // Correlation does not depend on callId: the service supplies each id.
     expect(requestedOf(frameA.payload).approvalId).not.toBe(requestedOf(frameB.payload).approvalId)
     expect(await api.respond(answer(frameA.rpcId, agent.session.id, requestedOf(frameA.payload).approvalId, 'allowed-once')))
       .toEqual({ accepted: true })
@@ -312,7 +311,11 @@ describe('approval pending registry', () => {
     session.append('approval/asked', { id: 'stale-ask' as ApprovalRequestId, toolName: 'bash' })
     session.append('approval/decided', { id: 'stale-ask' as ApprovalRequestId, outcome: 'rejected' })
     const agent = { session } as unknown as Agent
-    const outcome = await ctx.waterfall('approval/request', { agent, toolName: 'bash' }, () => Promise.resolve('unavailable' as const))
+    const outcome = await ctx.waterfall('approval/request', {
+      id: 'stale-ask' as ApprovalRequestId,
+      agent,
+      toolName: 'bash',
+    }, () => Promise.resolve('unavailable' as const))
     expect(outcome).toBe('unavailable')
   })
 
@@ -324,7 +327,11 @@ describe('approval pending registry', () => {
     const session = ctx.sessions.create()
     session.append('turn/start', { turn: 1 })
     const agent = { session } as unknown as Agent
-    const outcome = await ctx.waterfall('approval/request', { agent, toolName: 'x' }, () => Promise.resolve('unavailable' as const))
+    const outcome = await ctx.waterfall('approval/request', {
+      id: 'foreign-ask' as ApprovalRequestId,
+      agent,
+      toolName: 'x',
+    }, () => Promise.resolve('unavailable' as const))
     expect(outcome).toBe('unavailable')
   })
 })

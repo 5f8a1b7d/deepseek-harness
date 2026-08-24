@@ -15,7 +15,7 @@ import type {} from '@deepseek-ai/dsh-session-persistence'
 import type SubagentRuntime from '@deepseek-ai/dsh-subagent'
 import type { SubagentRunEndInfo } from '@deepseek-ai/dsh-subagent'
 import * as LlmDeepSeek from '@deepseek-ai/dsh-llm-deepseek'
-import type { ApprovalOutcome, ApprovalRequest, ApprovalRequestId } from '@deepseek-ai/dsh-user-approval'
+import { isPendingApprovalRequest, type ApprovalOutcome } from '@deepseek-ai/dsh-user-approval'
 import type {
   ApprovalRequestParams,
   InitializeParams,
@@ -67,7 +67,6 @@ export class HarnessSdkJsonRpcServer {
   private readonly sessionCreations = new Map<string, Promise<SessionRecord>>()
   private persistedSessionIds: Promise<Set<string>> | undefined
   private readonly ownedAgents = new WeakSet<Agent>()
-  private readonly pendingApprovalIds = new Set<ApprovalRequestId>()
   private readonly disposers: (() => void)[] = []
   private shutdownTask: Promise<Record<string, never>> | undefined
   private shuttingDown = false
@@ -119,11 +118,10 @@ export class HarnessSdkJsonRpcServer {
     this.disposers.push(ctx.on('approval/request', (request, next) => {
       if (!this.ownedAgents.has(request.agent)) return next()
       if (request.signal?.aborted === true) return Promise.resolve<ApprovalOutcome>('cancelled')
-      const approvalId = this.claimApprovalId(request)
-      if (approvalId === undefined) return next()
+      if (!isPendingApprovalRequest(request)) return next()
       const params: ApprovalRequestParams = {
         sessionId: String(request.agent.session.id),
-        approvalId,
+        approvalId: request.id,
         toolName: request.toolName,
         ...(request.callId === undefined ? {} : { callId: request.callId }),
         ...(request.reason === undefined ? {} : { reason: request.reason }),
@@ -131,7 +129,7 @@ export class HarnessSdkJsonRpcServer {
       return this.transport.request('approval/request', params, request.signal).then(
         result => approvalOutcomeOf(result),
         () => request.signal?.aborted === true ? 'cancelled' : 'unavailable',
-      ).finally(() => { this.pendingApprovalIds.delete(approvalId) })
+      )
     }))
   }
 
@@ -296,24 +294,6 @@ export class HarnessSdkJsonRpcServer {
     if (persistence === undefined) return undefined
     this.persistedSessionIds ??= persistence.list().then(headers => new Set(headers.map(header => String(header.id))))
     return this.persistedSessionIds
-  }
-
-  /** Claim the audit id belonging to one dispatched approval question. */
-  private claimApprovalId(request: ApprovalRequest): ApprovalRequestId | undefined {
-    const decided = new Set<ApprovalRequestId>()
-    for (let index = request.agent.session.events.length - 1; index >= 0; index -= 1) {
-      const event = request.agent.session.events[index]
-      if (event?.type === 'approval/decided') {
-        decided.add(event.data.id)
-        continue
-      }
-      if (event?.type !== 'approval/asked') continue
-      if (decided.has(event.data.id) || this.pendingApprovalIds.has(event.data.id)) continue
-      if ((request.callId ?? null) !== (event.data.callId ?? null)) continue
-      this.pendingApprovalIds.add(event.data.id)
-      return event.data.id
-    }
-    return undefined
   }
 
   private hasAdapterFor(provider: string): boolean {

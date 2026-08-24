@@ -161,7 +161,7 @@ Ask composed answerers for one decision. Return an outcome to claim the request 
  * @param req - the pending decision (agent, tool identity, reason, signal).
  * @mode waterfall
  */
-'approval/request'(this: Scoped<ApprovalService>, req: ApprovalRequest, next: () => Promise<ApprovalOutcome>): Promise<ApprovalOutcome>
+'approval/request'(this: Scoped<ApprovalService>, req: ApprovalDispatchRequest, next: () => Promise<ApprovalOutcome>): Promise<ApprovalOutcome>
 ```
 
 Types: [Scoped](scope.zh.md)
